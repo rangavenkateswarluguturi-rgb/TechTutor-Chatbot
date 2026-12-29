@@ -129,6 +129,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visi
 .message-body { min-width: 0; flex: 1; }
 .message-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 3px 0 8px; color: var(--secondary); font-size: 10px; font-weight: 700; letter-spacing: .7px; }
 .message-content { overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.8; }
+.message-content.streaming-text { white-space: pre-wrap; }
 .message-content p { margin: 0 0 13px; }
 .message-content p:last-child { margin-bottom: 0; }
 .message-content h2, .message-content h3, .message-content h4, .message-content h5 { margin: 21px 0 8px; color: var(--navy); font-size: 16px; font-weight: 680; line-height: 1.35; }

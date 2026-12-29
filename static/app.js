@@ -30,6 +30,52 @@ async function api(path, options = {}) {
   return result;
 }
 
+async function streamApi(path, options, onToken) {
+  const response = await fetch(`/api${path}`, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    const error = new Error(result.error || `Request failed (${response.status}).`);
+    error.details = result;
+    throw error;
+  }
+  if (!response.body) throw new Error("Streaming is not supported by this browser.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result = null;
+  const readEvent = (line) => {
+    if (!line) return;
+    const event = JSON.parse(line);
+    if (event.type === "token") onToken(event.content);
+    if (event.type === "error") {
+      const error = new Error(event.error);
+      error.details = event;
+      throw error;
+    }
+    if (event.type === "done") result = event;
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    lines.forEach(readEvent);
+    if (done) break;
+    if (result) {
+      await reader.cancel();
+      break;
+    }
+  }
+  if (buffer.trim()) readEvent(buffer);
+  if (!result) throw new Error("The response stream ended before the answer was complete.");
+  return result;
+}
+
 function showToast(message) {
   elements.toast.textContent = message;
   elements.toast.classList.add("visible");
@@ -71,6 +117,7 @@ function addMessage(role, content, attachments = []) {
   const label = document.createElement("div");
   label.className = "message-label";
   label.textContent = role === "assistant" ? "TECHTUTOR AI" : "YOU";
+  let messageContent = content;
   if (role === "assistant") {
     const copyButton = document.createElement("button");
     copyButton.className = "copy-answer";
@@ -78,7 +125,7 @@ function addMessage(role, content, attachments = []) {
     copyButton.textContent = "Copy answer";
     copyButton.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(content);
+        await navigator.clipboard.writeText(messageContent);
         copyButton.textContent = "Copied";
         setTimeout(() => { copyButton.textContent = "Copy answer"; }, 1500);
       } catch {
@@ -103,7 +150,7 @@ function addMessage(role, content, attachments = []) {
   }
   article.append(avatar, body);
   elements.messages.append(article);
-  article.querySelectorAll("pre").forEach((block) => {
+  const addCodeCopyButtons = () => article.querySelectorAll("pre").forEach((block) => {
     const button = document.createElement("button");
     button.className = "copy-code";
     button.type = "button";
@@ -119,7 +166,18 @@ function addMessage(role, content, attachments = []) {
     });
     block.append(button);
   });
+  addCodeCopyButtons();
   elements.messages.scrollTop = elements.messages.scrollHeight;
+  return {
+    article,
+    update(value, streaming = false) {
+      messageContent = value;
+      text.classList.toggle("streaming-text", streaming);
+      text.innerHTML = streaming ? escapeHtml(value) : renderMarkdown(value);
+      if (!streaming) addCodeCopyButtons();
+      elements.messages.scrollTop = elements.messages.scrollHeight;
+    }
+  };
 }
 
 function escapeHtml(text) {
@@ -294,21 +352,31 @@ async function sendMessage(message, attachments) {
   elements.welcome.hidden = true;
   addMessage("user", message, attachments.map((file) => file.name));
   elements.typing.hidden = false;
+  let assistantMessage;
+  let streamedAnswer = "";
   try {
-    const result = await api("/chat", {
+    assistantMessage = addMessage("assistant", "");
+    const result = await streamApi("/chat", {
       method: "POST",
       body: JSON.stringify({
         message, chat_id: state.chatId, subject: state.subject,
-        level: state.level, model: state.model, attachments
+        level: state.level, model: state.model, attachments, stream: true
       })
+    }, (token) => {
+      streamedAnswer += token;
+      assistantMessage.update(streamedAnswer, true);
     });
     state.chatId = result.chat_id;
-    addMessage("assistant", result.answer);
+    assistantMessage.update(result.answer);
     state.attachments = [];
     renderAttachments();
     await refreshHistory();
   } catch (error) {
     if (error.details && error.details.chat_id) state.chatId = error.details.chat_id;
+    if (assistantMessage) {
+      if (streamedAnswer) assistantMessage.update(streamedAnswer);
+      else assistantMessage.article.remove();
+    }
     addMessage("assistant", `**I couldn't send your message.**\n\n${error.message}`);
     if (error.message.includes("Cannot connect to Ollama")) {
       showToast("Start Ollama from the Start menu, or open a terminal and run `ollama serve`.");
